@@ -227,7 +227,7 @@ class AITaxiOutGUI:
         self.airport_db = AirportDB(self.data_dir)
 
         self.icao = self.config.get("settings", "icao", "CYVR").upper()
-        self.refresh_ms = 10000
+        self.refresh_ms = 30000
         self.adsb_source = "ADSB.lol"
         self.heartbeat = Heartbeat()
 
@@ -415,6 +415,7 @@ class AITaxiOutGUI:
             self.lbl_predict_result.configure(text="TAXI-OUT: NO DATA", text_color=self.C_AMB)
 
         self.root.after(self.refresh_ms, self._tick)
+
 
 if __name__ == "__main__":
     AITaxiOutGUI()

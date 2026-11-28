@@ -256,7 +256,7 @@ class AITaxiOutGUI:
 
         self.icao = self.config.get("settings", "icao", "CYVR").upper()
         self.train_folder = self.config.get("settings", "train_folder", "")
-        self.refresh_ms = 15000
+        self.refresh_ms = 30000
         self.adsb_source = "ADSB.lol"
         self.heartbeat = Heartbeat()
 
