@@ -35,25 +35,6 @@ class Config:
             self.cfg.write(f)
 
 
-class Heartbeat:
-    def __init__(self):
-        self.online = True
-        self.last_success = 0
-        self.backoff = 5000
-
-    def record(self, success):
-        if success:
-            self.online = True
-            self.last_success = int(datetime.now().timestamp() * 1000)
-            self.backoff = 5000
-        else:
-            self.online = False
-            self.backoff = min(self.backoff * 2, 60000)
-
-    def ready(self):
-        return self.online or (int(datetime.now().timestamp() * 1000) - self.last_success >= self.backoff)
-
-
 class ADSBSource:
     SOURCES = {
         "ADSB.lol": {
@@ -246,7 +227,10 @@ class TaxiOutMLTrain:
         return round(self.model.predict(X_live)[0], 1)
 
 
-class AITaxiOutGUI:
+class TaxiOutGUI:
+
+    BACKOFF_MAX_MS = 600000
+
     def __init__(self):
         self.ini_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "FlightGear_ICAO_TaxiOut.ini")
         self.config = Config(self.ini_path)
@@ -257,8 +241,8 @@ class AITaxiOutGUI:
         self.icao = self.config.get("settings", "icao", "CYVR").upper()
         self.train_folder = self.config.get("settings", "train_folder", "")
         self.refresh_ms = 30000
+        self.delay_ms = self.refresh_ms
         self.adsb_source = "ADSB.lol"
-        self.heartbeat = Heartbeat()
 
         self.compute = TaxiOutCompute(self.airport_db, self.icao, adsb_source=self.adsb_source)
         self.ml = TaxiOutMLTrain(self.airport_db)
@@ -299,7 +283,9 @@ class AITaxiOutGUI:
         self.f12 = F(family="Consolas", size=12)
         self.f16 = F(family="Consolas", size=16)
 
-        ctk.CTkLabel(self.root, text="Copyright Su Nie | BSD-3C License | https://github.com/can87683", font=self.f12, text_color=self.C_YLW).pack(fill="x", pady=(4, 2))
+        ctk.CTkLabel(self.root, text="Copyright Su Nie | BSD-3C License | https://github.com/can87683",
+            font=self.f12,
+            text_color=self.C_YLW).pack(fill="x", pady=(4, 2))
 
         topF = ctk.CTkFrame(self.root, fg_color=self.C_PNL, border_width=0, height=38)
         topF.pack(fill="x", padx=2, pady=(2, 1)); topF.pack_propagate(False)
@@ -371,58 +357,6 @@ class AITaxiOutGUI:
         self.lbl_train_stat = ctk.CTkLabel(trF, text="STATUS: IDLE | RECORDS: 0", font=self.f12, text_color=self.C_DIM)
         self.lbl_train_stat.pack(pady=(8, 0))
 
-    def _tick(self):
-        if not self.heartbeat.ready():
-            self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
-            self.root.after(self.heartbeat.backoff, self._tick)
-            return
-
-        try:
-            raw = self.compute.fetch_adsb()
-            surface, type_cnt = self.compute.process_surface(raw)
-            self.heartbeat.record(True)
-        except Exception:
-            self.heartbeat.record(False)
-            self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
-            self.root.after(self.heartbeat.backoff, self._tick)
-            return
-
-        self.lbl_status.configure(text="LIVE", text_color=self.C_LIME)
-
-        self.lbl_count.configure(text=f"SURFACE AIRCRAFT: {len(surface)}")
-
-        for w in self.scroll.winfo_children(): w.destroy()
-
-        sc_map = {"GATE": self.C_DIM, "TAXI": self.C_LIME, "QUEUE": self.C_AMB, "DEPART": self.C_RED}
-
-        for i, ac in enumerate(surface):
-            bg = self.C_BG if i % 2 == 0 else self.C_PNL
-            row = ctk.CTkFrame(self.scroll, fg_color=bg, border_width=0, height=24)
-            row.pack(fill="x", pady=0); row.pack_propagate(False)
-            sc = sc_map.get(ac["st"], self.C_WHT)
-            # Matching x-coordinates from _build header
-            for val, x in [(ac["cs"], 6), (ac["tp"], 100), (ac["op"], 160), (ac["st"], 400), (str(ac["gs"]), 450), (f"{ac['dist']}nm", 500), (str(ac["alt"]), 550)]:
-                ctk.CTkLabel(row, text=val, font=self.f12, text_color=sc, anchor="w").place(x=x, y=1)
-
-        if surface:
-            queuing = sum(1 for a in surface if a["st"] == "QUEUE")
-            taxiing = sum(1 for a in surface if a["st"] in ("TAXI", "QUEUE"))
-
-            total_pred = self.ml.predict(queuing, taxiing, len(surface))
-            if total_pred is not None:
-                utot = 6.0
-                delay = round(total_pred - utot, 1)
-            else:
-                utot = 6.0
-                delay = round(queuing * 1.2 + taxiing * 0.3, 1)
-                total_pred = round(utot + delay, 1)
-
-            self.lbl_predict_result.configure(text=f"TAXI-OUT: {total_pred} min | UTOT: {utot} | Delay: {delay} | Queue: {queuing}", text_color=self.C_LIME)
-        else:
-            self.lbl_predict_result.configure(text="TAXI-OUT: NO DATA", text_color=self.C_AMB)
-
-        self.root.after(self.refresh_ms, self._tick)
-
     def _sep(self):
         s = ctk.CTkFrame(self.root, fg_color=self.C_DIM, height=1, border_width=0)
         s.pack(fill="x", padx=6, pady=3)
@@ -478,6 +412,53 @@ class AITaxiOutGUI:
         records = self.ml.load_and_train(self.train_folder, self.icao)
         self.lbl_train_stat.configure(text=f"STATUS: MODEL SAVED TO fg_taxiout_lightgbm.pt | {records} records", text_color=self.C_LIME)
 
+    def _tick(self):
+        try:
+            raw = self.compute.fetch_adsb()
+            surface, type_cnt = self.compute.process_surface(raw)
+        except Exception:
+            self.delay_ms = min(self.delay_ms * 2, self.BACKOFF_MAX_MS)
+            self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
+            self.root.after(self.delay_ms, self._tick)
+            return
+        self.delay_ms = self.refresh_ms
+
+        self.lbl_status.configure(text="LIVE", text_color=self.C_LIME)
+
+        self.lbl_count.configure(text=f"SURFACE AIRCRAFT: {len(surface)}")
+
+        for w in self.scroll.winfo_children(): w.destroy()
+
+        sc_map = {"GATE": self.C_DIM, "TAXI": self.C_LIME, "QUEUE": self.C_AMB, "DEPART": self.C_RED}
+
+        for i, ac in enumerate(surface):
+            bg = self.C_BG if i % 2 == 0 else self.C_PNL
+            row = ctk.CTkFrame(self.scroll, fg_color=bg, border_width=0, height=24)
+            row.pack(fill="x", pady=0); row.pack_propagate(False)
+            sc = sc_map.get(ac["st"], self.C_WHT)
+            # Matching x-coordinates from _build header
+            for val, x in [(ac["cs"], 6), (ac["tp"], 100), (ac["op"], 160), (ac["st"], 400), (str(ac["gs"]), 450), (f"{ac['dist']}nm", 500), (str(ac["alt"]), 550)]:
+                ctk.CTkLabel(row, text=val, font=self.f12, text_color=sc, anchor="w").place(x=x, y=1)
+
+        if surface:
+            queuing = sum(1 for a in surface if a["st"] == "QUEUE")
+            taxiing = sum(1 for a in surface if a["st"] in ("TAXI", "QUEUE"))
+
+            total_pred = self.ml.predict(queuing, taxiing, len(surface))
+            if total_pred is not None:
+                utot = 6.0
+                delay = round(total_pred - utot, 1)
+            else:
+                utot = 6.0
+                delay = round(queuing * 1.2 + taxiing * 0.3, 1)
+                total_pred = round(utot + delay, 1)
+
+            self.lbl_predict_result.configure(text=f"TAXI-OUT: {total_pred} min | UTOT: {utot} | Delay: {delay} | Queue: {queuing}", text_color=self.C_LIME)
+        else:
+            self.lbl_predict_result.configure(text="TAXI-OUT: NO DATA", text_color=self.C_AMB)
+
+        self.root.after(self.refresh_ms, self._tick)
+
 
 if __name__ == "__main__":
-    AITaxiOutGUI()
+    TaxiOutGUI()

@@ -2,12 +2,16 @@
 # fg_taxiout_math.py
 # Copyright Su Nie | BSD-3C License | https://github.com/can87683
 
+import os
+import sys
+import setproctitle
+setproctitle.setproctitle(os.path.basename(sys.argv[0]))
+
 import customtkinter as ctk
 import configparser
 import json
 import urllib.request
 import math
-import os
 import webbrowser
 import csv
 from datetime import datetime
@@ -36,25 +40,6 @@ class Config:
     def save(self):
         with open(self.ini_path, "w") as f:
             self.cfg.write(f)
-
-
-class Heartbeat:
-    def __init__(self):
-        self.online = True
-        self.last_success = 0
-        self.backoff = 5000
-
-    def record(self, success):
-        if success:
-            self.online = True
-            self.last_success = int(datetime.now().timestamp() * 1000)
-            self.backoff = 5000
-        else:
-            self.online = False
-            self.backoff = min(self.backoff * 2, 60000)
-
-    def ready(self):
-        return self.online or (int(datetime.now().timestamp() * 1000) - self.last_success >= self.backoff)
 
 
 class ADSBSource:
@@ -218,7 +203,10 @@ class TaxiOutMathPredictor:
         return total_pred, utot, delay
 
 
-class AITaxiOutGUI:
+class TaxiOutGUI:
+
+    BACKOFF_MAX_MS = 600000
+
     def __init__(self):
         self.ini_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "FlightGear_ICAO_TaxiOut.ini")
         self.config = Config(self.ini_path)
@@ -228,8 +216,8 @@ class AITaxiOutGUI:
 
         self.icao = self.config.get("settings", "icao", "CYVR").upper()
         self.refresh_ms = 30000
+        self.delay_ms = self.refresh_ms
         self.adsb_source = "ADSB.lol"
-        self.heartbeat = Heartbeat()
 
         self.compute = TaxiOutCompute(self.airport_db, self.icao, adsb_source=self.adsb_source)
         self.math_predictor = TaxiOutMathPredictor(self.airport_db)
@@ -270,7 +258,9 @@ class AITaxiOutGUI:
         self.f12 = F(family="Consolas", size=12)
         self.f16 = F(family="Consolas", size=16)
 
-        ctk.CTkLabel(self.root, text="Copyright Su Nie | BSD-3C License | https://github.com/can87683", font=self.f12, text_color=self.C_YLW).pack(fill="x", pady=(4, 2))
+        ctk.CTkLabel(self.root, text="Copyright Su Nie | BSD-3C License | https://github.com/can87683",
+            font=self.f12,
+            text_color=self.C_YLW).pack(fill="x", pady=(4, 2))
 
         topF = ctk.CTkFrame(self.root, fg_color=self.C_PNL, border_width=1, border_color=self.C_DIM, height=38)
         topF.pack(fill="x", padx=1, pady=(2, 1)); topF.pack_propagate(False)
@@ -373,20 +363,15 @@ class AITaxiOutGUI:
         webbrowser.open("https://opensky-network.org/datasets/")
 
     def _tick(self):
-        if not self.heartbeat.ready():
-            self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
-            self.root.after(self.heartbeat.backoff, self._tick)
-            return
-
         try:
             raw = self.compute.fetch_adsb()
             surface, type_cnt = self.compute.process_surface(raw)
-            self.heartbeat.record(True)
         except Exception:
-            self.heartbeat.record(False)
+            self.delay_ms = min(self.delay_ms * 2, self.BACKOFF_MAX_MS)
             self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
-            self.root.after(self.heartbeat.backoff, self._tick)
+            self.root.after(self.delay_ms, self._tick)
             return
+        self.delay_ms = self.refresh_ms
 
         self.lbl_status.configure(text="LIVE", text_color=self.C_LIME)
 
@@ -414,8 +399,8 @@ class AITaxiOutGUI:
         else:
             self.lbl_predict_result.configure(text="TAXI-OUT: NO DATA", text_color=self.C_AMB)
 
-        self.root.after(self.refresh_ms, self._tick)
+        self.root.after(self.delay_ms, self._tick)
 
 
 if __name__ == "__main__":
-    AITaxiOutGUI()
+    TaxiOutGUI()
