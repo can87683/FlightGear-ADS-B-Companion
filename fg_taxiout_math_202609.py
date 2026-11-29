@@ -215,11 +215,12 @@ class TaxiOutMathPredictor:
 
 class TaxiOutGUI:
 
-    INI_FILE = "FlightGear_ICAO_TaxiOut.ini"
+    INI_FILE = os.path.splitext(os.path.abspath(sys.argv[0]))[0] + ".ini"
+
     DEFAULT_ICAO = "CYVR"
     DEFAULT_SOURCE = "ADSB.lol"
     REFRESH_MS = 60000
-    TITLE = "FlightGear ICAO TaxiOut Predictor 202609"
+    TITLE = "ICAO TaxiOut Predictor 202609"
     WIN_W = 640
     WIN_H = 720
     ALPHA = 0.98
