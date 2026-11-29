@@ -2,6 +2,10 @@
 # fg_taxiout_math.py
 # Copyright Su Nie | BSD-3C License | https://github.com/can87683
 
+"""
+pip install customtkinter setproctitle
+"""
+
 import os
 import sys
 import setproctitle
@@ -14,32 +18,8 @@ import urllib.request
 import math
 import webbrowser
 import csv
-from datetime import datetime
-from tkinter import StringVar
-
-
-class Config:
-
-    WINDOW_X = None
-    WINDOW_Y = None
-    ICAO = "CYVR"
-
-    def __init__(self, ini_path):
-        self.ini_path = ini_path
-        self.cfg = configparser.ConfigParser()
-        self.cfg.read(self.ini_path)
-
-    def get(self, section, key, fallback):
-        return self.cfg.get(section, key, fallback=fallback)
-
-    def set(self, section, key, value):
-        if section not in self.cfg:
-            self.cfg[section] = {}
-        self.cfg[section][key] = str(value)
-
-    def save(self):
-        with open(self.ini_path, "w") as f:
-            self.cfg.write(f)
+import threading
+import tkinter
 
 
 class ADSBSource:
@@ -60,15 +40,22 @@ class ADSBSource:
 
 
 class AirportDB:
+
+    AIRPORTS_FILE = "airports.csv"
+    COUNTRIES_FILE = "countries.csv"
+    SNIFF_BYTES = 2048
+    SNIFF_DELIMITERS = ",\t"
+    ENCODING = "utf-8"
+
     def __init__(self, data_dir):
         self.airports = {}
         self.countries = {}
 
-        airports_path = os.path.join(data_dir, "airports.csv")
-        with open(airports_path, "r", encoding="utf-8") as f:
-            sample = f.read(2048)
+        airports_path = os.path.join(data_dir, self.AIRPORTS_FILE)
+        with open(airports_path, "r", encoding=self.ENCODING) as f:
+            sample = f.read(self.SNIFF_BYTES)
             f.seek(0)
-            dialect = csv.Sniffer().sniff(sample, delimiters=",\t")
+            dialect = csv.Sniffer().sniff(sample, delimiters=self.SNIFF_DELIMITERS)
             reader = csv.DictReader(f, dialect=dialect)
             for row in reader:
                 lat = float(row["latitude_deg"])
@@ -96,11 +83,11 @@ class AirportDB:
                     if code and code.strip():
                         self.airports[code.strip().upper()] = airport_info
 
-        countries_path = os.path.join(data_dir, "countries.csv")
-        with open(countries_path, "r", encoding="utf-8") as f:
-            sample = f.read(2048)
+        countries_path = os.path.join(data_dir, self.COUNTRIES_FILE)
+        with open(countries_path, "r", encoding=self.ENCODING) as f:
+            sample = f.read(self.SNIFF_BYTES)
             f.seek(0)
-            dialect = csv.Sniffer().sniff(sample, delimiters=",\t")
+            dialect = csv.Sniffer().sniff(sample, delimiters=self.SNIFF_DELIMITERS)
             reader = csv.DictReader(f, dialect=dialect)
             for row in reader:
                 code = row["code"].strip().upper()
@@ -120,7 +107,26 @@ class AirportDB:
 
 
 class TaxiOutCompute:
-    def __init__(self, airport_db, icao, radius_nm=5, adsb_source="ADSB.lol"):
+
+    DEFAULT_RADIUS_NM = 5
+    DEFAULT_SOURCE = "ADSB.lol"
+    OPERATORS_FILE = "operators.csv"
+    SNIFF_BYTES = 2048
+    SNIFF_DELIMITERS = ",\t"
+    ENCODING = "utf-8"
+    HTTP_TIMEOUT_S = 10
+    USER_AGENT = "Mozilla 5.0"
+    EARTH_RADIUS_NM = 3440.065
+    AIR_AGL_FT = 200
+    SLOW_GS_KT = 5
+    QUEUE_DIST_NM = 0.5
+    DEPART_GS_KT = 80
+    CALLSIGN_LEN = 8
+    OPERATOR_LEN = 30
+    TYPE_LEN = 5
+    PREFIX_LEN = 3
+
+    def __init__(self, airport_db, icao, radius_nm=DEFAULT_RADIUS_NM, adsb_source=DEFAULT_SOURCE):
         self.db = airport_db
         self.icao = icao
         self.radius_nm = radius_nm
@@ -131,12 +137,12 @@ class TaxiOutCompute:
         self.elev = self.info["elev"]
 
         self.operators = {}
-        ops_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "operators.csv")
+        ops_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), self.OPERATORS_FILE)
         if os.path.exists(ops_path):
-            with open(ops_path, "r", encoding="utf-8") as f:
-                sample = f.read(2048)
+            with open(ops_path, "r", encoding=self.ENCODING) as f:
+                sample = f.read(self.SNIFF_BYTES)
                 f.seek(0)
-                dialect = csv.Sniffer().sniff(sample, delimiters=",\t")
+                dialect = csv.Sniffer().sniff(sample, delimiters=self.SNIFF_DELIMITERS)
                 reader = csv.DictReader(f, dialect=dialect)
                 for row in reader:
                     prefix = row.get("prefix", "").strip().upper()
@@ -144,24 +150,23 @@ class TaxiOutCompute:
                         self.operators[prefix] = row.get("operator", "").strip()
 
     def fetch_adsb(self):
-        source_info = ADSBSource.SOURCES.get(self.adsb_source, ADSBSource.SOURCES["ADSB.lol"])
+        source_info = ADSBSource.SOURCES.get(self.adsb_source, ADSBSource.SOURCES[self.DEFAULT_SOURCE])
         url = source_info["url"].format(lat=self.lat, lon=self.lon, dist=self.radius_nm)
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla 5.0", "Referer": source_info["referer"]})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": self.USER_AGENT, "Referer": source_info["referer"]})
+        with urllib.request.urlopen(req, timeout=self.HTTP_TIMEOUT_S) as r:
             return json.loads(r.read().decode()).get(source_info["ac_list_path"], [])
 
     def haversine_nm(self, lat2, lon2):
-        R = 3440.065
         dlat = math.radians(lat2 - self.lat)
         dlon = math.radians(lon2 - self.lon)
         a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(self.lat)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
-        return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+        return self.EARTH_RADIUS_NM * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
     def get_state(self, gs, alt_agl, dist_nm):
-        if alt_agl > 200: return "AIR"
-        if gs <= 5 and dist_nm <= 0.5: return "QUEUE"
-        if gs <= 5: return "GATE"
-        if gs > 80: return "DEPART"
+        if alt_agl > self.AIR_AGL_FT: return "AIR"
+        if gs <= self.SLOW_GS_KT and dist_nm <= self.QUEUE_DIST_NM: return "QUEUE"
+        if gs <= self.SLOW_GS_KT: return "GATE"
+        if gs > self.DEPART_GS_KT: return "DEPART"
         return "TAXI"
 
     def process_surface(self, raw_data):
@@ -183,69 +188,86 @@ class TaxiOutCompute:
 
             atype = ac.get("t") or "----"
             cs = (ac.get("flight") or "------").strip()
-            prefix = cs[:3] if len(cs) >= 3 else cs
+            prefix = cs[:self.PREFIX_LEN] if len(cs) >= self.PREFIX_LEN else cs
             op_name = self.operators.get(prefix, prefix)
 
-            surface.append({"cs": cs[:8], "op": op_name[:30], "tp": atype[:5], "st": st, "gs": round(gs), "dist": round(dist, 1), "alt": alt})
+            surface.append({"cs": cs[:self.CALLSIGN_LEN], "op": op_name[:self.OPERATOR_LEN], "tp": atype[:self.TYPE_LEN], "st": st, "gs": round(gs), "dist": round(dist, 1), "alt": alt})
             type_cnt[atype] = type_cnt.get(atype, 0) + 1
 
         return sorted(surface, key=lambda x: x["dist"]), type_cnt
 
 
 class TaxiOutMathPredictor:
+
+    UTOT_MIN = 6.0
+    QUEUE_WEIGHT = 1.2
+    TAXI_WEIGHT = 0.3
+
     def __init__(self, airport_db):
         self.db = airport_db
 
     def predict(self, queuing, taxiing, total_surface):
-        utot = 6.0
-        delay = round(queuing * 1.2 + taxiing * 0.3, 1)
+        utot = self.UTOT_MIN
+        delay = round(queuing * self.QUEUE_WEIGHT + taxiing * self.TAXI_WEIGHT, 1)
         total_pred = round(utot + delay, 1)
         return total_pred, utot, delay
 
 
 class TaxiOutGUI:
 
-    BACKOFF_MAX_MS = 600000
+    INI_FILE = "FlightGear_ICAO_TaxiOut.ini"
+    DEFAULT_ICAO = "CYVR"
+    DEFAULT_SOURCE = "ADSB.lol"
+    REFRESH_MS = 60000
+    TITLE = "FlightGear ICAO TaxiOut Predictor 202609"
+    WIN_W = 640
+    WIN_H = 720
+    ALPHA = 0.98
+    FONT_FAMILY = "Consolas"
+    FONT_SIZE = 12
+    EXIT_W = 280
+    EXIT_H = 100
+    EXIT_DX = 180
+    EXIT_DY = 420
+
+    C_BG = "#0a160a"
+    C_PNL = "#0d1f0d"
+    C_LIME = "#00FF00"
+    C_DIM = "#005500"
+    C_AMB = "#ffb000"
+    C_RED = "#ff3333"
+    C_CYN = "#00d4ff"
+    C_WHT = "#c0ffc0"
+    C_YLW = "#FFFF00"
 
     def __init__(self):
-        self.ini_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "FlightGear_ICAO_TaxiOut.ini")
-        self.config = Config(self.ini_path)
-
         self.data_dir = os.path.dirname(os.path.abspath(__file__))
+        self.ini_path = os.path.join(self.data_dir, self.INI_FILE)
+        self.cfg = configparser.ConfigParser()
+        self.cfg.read(self.ini_path)
+
         self.airport_db = AirportDB(self.data_dir)
 
-        self.icao = self.config.get("settings", "icao", "CYVR").upper()
-        self.refresh_ms = 30000
-        self.delay_ms = self.refresh_ms
-        self.adsb_source = "ADSB.lol"
+        self.icao = self.cfg.get("settings", "icao", fallback=self.DEFAULT_ICAO).upper()
+        self.adsb_source = self.DEFAULT_SOURCE
 
         self.compute = TaxiOutCompute(self.airport_db, self.icao, adsb_source=self.adsb_source)
         self.math_predictor = TaxiOutMathPredictor(self.airport_db)
-
-        self.C_BG = "#0a160a"
-        self.C_PNL = "#0d1f0d"
-        self.C_LIME = "#00FF00"
-        self.C_DIM = "#005500"
-        self.C_AMB = "#ffb000"
-        self.C_RED = "#ff3333"
-        self.C_CYN = "#00d4ff"
-        self.C_WHT = "#c0ffc0"
-        self.C_YLW = "#FFFF00"
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("green")
 
         self.root = ctk.CTk()
-        self.root.title("FlightGear ICAO TaxiOut Predictor 202609")
-        self.root.geometry("640x720")
+        self.root.title(self.TITLE)
+        self.root.geometry(f"{self.WIN_W}x{self.WIN_H}")
         self.root.resizable(False, False)
         self.root.configure(fg_color=self.C_BG)
-        self.root.attributes("-alpha", 0.98)
+        self.root.attributes("-alpha", self.ALPHA)
 
-        sx = self.config.get("window", "x", None)
-        sy = self.config.get("window", "y", None)
+        sx = self.cfg.get("window", "x", fallback=None)
+        sy = self.cfg.get("window", "y", fallback=None)
         if sx and sy:
-            self.root.geometry(f"640x720+{sx}+{sy}")
+            self.root.geometry(f"{self.WIN_W}x{self.WIN_H}+{sx}+{sy}")
 
         self.root.protocol("WM_DELETE_WINDOW", self._confirm_exit)
         self._build()
@@ -255,8 +277,7 @@ class TaxiOutGUI:
 
     def _build(self):
         F = ctk.CTkFont
-        self.f12 = F(family="Consolas", size=12)
-        self.f16 = F(family="Consolas", size=16)
+        self.f12 = F(family=self.FONT_FAMILY, size=self.FONT_SIZE)
 
         ctk.CTkLabel(self.root, text="Copyright Su Nie | BSD-3C License | https://github.com/can87683",
             font=self.f12,
@@ -272,7 +293,7 @@ class TaxiOutGUI:
         iF.pack(fill="x", padx=1, pady=1); iF.pack_propagate(False)
 
         ctk.CTkLabel(iF, text="ADS-B:", font=self.f12, text_color=self.C_AMB).pack(side="left", padx=(6, 2))
-        self.adsb_source_var = StringVar(value="ADSB.lol")
+        self.adsb_source_var = tkinter.StringVar(value=self.DEFAULT_SOURCE)
         self.cmb_adsb = ctk.CTkComboBox(iF, width=120, font=self.f12, values=list(ADSBSource.SOURCES.keys()), variable=self.adsb_source_var, command=self._update_adsb_source, fg_color=self.C_BG, text_color=self.C_LIME, border_color=self.C_DIM, dropdown_fg_color=self.C_PNL)
         self.cmb_adsb.pack(side="left", padx=1)
 
@@ -295,7 +316,7 @@ class TaxiOutGUI:
         ctk.CTkLabel(pF, text="PREDICTION:", font=self.f12, text_color=self.C_AMB).pack(side="left", padx=(6, 2))
         self.lbl_predict_result = ctk.CTkLabel(pF, text="TAXI-OUT: -- min | UTOT: -- | Delay: -- | Queue: --", font=self.f12, text_color=self.C_LIME)
         self.lbl_predict_result.pack(side="left", padx=10)
-        ctk.CTkLabel(pF, text="10s refresh", font=self.f12, text_color=self.C_DIM).pack(side="right", padx=1)
+        ctk.CTkLabel(pF, text=f"{self.REFRESH_MS // 1000}s refresh", font=self.f12, text_color=self.C_DIM).pack(side="right", padx=1)
 
         self.lbl_count = ctk.CTkLabel(self.root, text="SURFACE AIRCRAFT: --", font=self.f12, text_color=self.C_CYN)
         self.lbl_count.pack(anchor="w", padx=10, pady=(2, 1))
@@ -315,9 +336,10 @@ class TaxiOutGUI:
         trF = ctk.CTkFrame(self.root, fg_color=self.C_PNL, border_width=1, border_color=self.C_DIM, height=120)
         trF.pack(fill="x", padx=1, pady=1); trF.pack_propagate(False)
 
+        P = TaxiOutMathPredictor
         ctk.CTkLabel(trF, text="MATH-BASED PREDICTOR", font=self.f12, text_color=self.C_AMB).pack(pady=(4, 2))
         ctk.CTkLabel(trF, text="Uses pure mathematical heuristics for taxi-out time estimation.", font=self.f12, text_color=self.C_LIME).pack(pady=(2, 2))
-        ctk.CTkLabel(trF, text="Formula: Total = UTOT (6.0 min) + (Queue * 1.2) + (Taxiing * 0.3).", font=self.f12, text_color=self.C_CYN, wraplength=600).pack(pady=(2, 4))
+        ctk.CTkLabel(trF, text=f"Formula: Total = UTOT ({P.UTOT_MIN} min) + (Queue * {P.QUEUE_WEIGHT}) + (Taxiing * {P.TAXI_WEIGHT}).", font=self.f12, text_color=self.C_CYN, wraplength=600).pack(pady=(2, 4))
 
     def _sep(self):
         s = ctk.CTkFrame(self.root, fg_color=self.C_DIM, height=1, border_width=0)
@@ -325,19 +347,19 @@ class TaxiOutGUI:
 
     def _confirm_exit(self):
         t = ctk.CTkToplevel(self.root)
-        t.title("EXIT"); t.geometry("280x100"); t.resizable(False, False)
+        t.title("EXIT"); t.geometry(f"{self.EXIT_W}x{self.EXIT_H}"); t.resizable(False, False)
         t.configure(fg_color=self.C_PNL); t.attributes("-topmost", True); t.grab_set()
-        t.geometry(f"280x100+{self.root.winfo_x() + 180}+{self.root.winfo_y() + 420}")
+        t.geometry(f"{self.EXIT_W}x{self.EXIT_H}+{self.root.winfo_x() + self.EXIT_DX}+{self.root.winfo_y() + self.EXIT_DY}")
         ctk.CTkLabel(t, text="Confirm exit?", font=self.f12, text_color=self.C_AMB).pack(pady=(12, 8))
         bf = ctk.CTkFrame(t, fg_color="transparent"); bf.pack()
         ctk.CTkButton(bf, text="YES", width=70, font=self.f12, fg_color=self.C_RED, text_color=self.C_WHT, command=self._do_exit).pack(side="left", padx=1)
         ctk.CTkButton(bf, text="NO", width=70, font=self.f12, fg_color=self.C_DIM, text_color=self.C_LIME, command=t.destroy).pack(side="left", padx=1)
 
     def _do_exit(self):
-        self.config.set("window", "x", str(self.root.winfo_x()))
-        self.config.set("window", "y", str(self.root.winfo_y()))
-        self.config.set("settings", "icao", self.icao)
-        self.config.save()
+        self.cfg["window"] = {"x": str(self.root.winfo_x()), "y": str(self.root.winfo_y())}
+        self.cfg["settings"] = {"icao": self.icao}
+        with open(self.ini_path, "w") as f:
+            self.cfg.write(f)
         self.root.destroy()
 
     def _update_adsb_source(self, value):
@@ -363,15 +385,8 @@ class TaxiOutGUI:
         webbrowser.open("https://opensky-network.org/datasets/")
 
     def _tick(self):
-        try:
-            raw = self.compute.fetch_adsb()
-            surface, type_cnt = self.compute.process_surface(raw)
-        except Exception:
-            self.delay_ms = min(self.delay_ms * 2, self.BACKOFF_MAX_MS)
-            self.lbl_status.configure(text="OFFLINE", text_color=self.C_RED)
-            self.root.after(self.delay_ms, self._tick)
-            return
-        self.delay_ms = self.refresh_ms
+        raw = self.compute.fetch_adsb()
+        surface, type_cnt = self.compute.process_surface(raw)
 
         self.lbl_status.configure(text="LIVE", text_color=self.C_LIME)
 
@@ -399,7 +414,7 @@ class TaxiOutGUI:
         else:
             self.lbl_predict_result.configure(text="TAXI-OUT: NO DATA", text_color=self.C_AMB)
 
-        self.root.after(self.delay_ms, self._tick)
+        self.root.after(self.REFRESH_MS, self._tick)
 
 
 if __name__ == "__main__":
