@@ -7,7 +7,7 @@ Email can87683 at gmail dot com
 
 # FlightGear ADS-B Companion
 
-# FlighGear 3D Airspace
+# FlightGear 3D Airspace
 
 # FlightGear ICAO TaxiOut Predictor
 
