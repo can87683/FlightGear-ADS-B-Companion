@@ -16,7 +16,7 @@ Email can87683 at gmail dot com
 
 - target referece version is FlightGear 2024.1.7
 
-- download and unzip fg_adsb_companio.zip
+- download and unzip fg_adsb_companion.zip
 
 - In FlightGear Lanucher, add this unzippped folder containing all files in fg_adsb_companion.zip as an add-on
 
