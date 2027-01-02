@@ -10,6 +10,8 @@ Email can87683 at gmail dot com
 
 # FlightGear ICAO TaxiOut Predictor
 
+# Recommended: Debian 12; FlighGear AppImage version
+
 # Setup
 
 - this first full source release is a compelte restructured/rewritten stack
